@@ -73,3 +73,4 @@ Without-raster-order-skip-empty-pass-fetch-restarts-.patch
 Runtime-keep-split-fetches-in-pass-across-disjoint-d.patch
 Runtime-honour-scissor-bounds-for-final-scratch-disc.patch
 Order-in-place-reads-of-memoryless-R32Float-colours.patch
+Allow-opt-in-non-coherent-dma-buf-imports-via-Cohere.patch
