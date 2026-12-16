@@ -70,3 +70,5 @@ Runtime-keep-declared-Shared-heap-coherence-on-Mali-.patch
 BGR10_XR-blends-needing-dual-source-fall-back-to-sha.patch
 Runtime-bound-shadow-Held-lists-per-mip-level-and-co.patch
 Without-raster-order-skip-empty-pass-fetch-restarts-.patch
+Runtime-keep-split-fetches-in-pass-across-disjoint-d.patch
+Runtime-honour-scissor-bounds-for-final-scratch-disc.patch

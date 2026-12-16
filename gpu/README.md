@@ -553,6 +553,13 @@ original stores before the next load. The initial zero clear, subpass ordering
 and load-to-read dependency stay in place. Late colour, depth, or stencil store action changes, queries, additional planes, stand-in or copy-out resolves,
 `StoreAndMultisampleResolve` and layered rendering keep their stores. Pass traces mark omitted stores as `~<colour_hex>` with an optional `:d` / `:s` / `:ds` suffix for discarded depth/stencil.
 
+The decoder supplies the union of the scissors only when it bounds every draw.
+A cleared scratch colour used to veto this hint even when the pass discarded it.
+For single-sample passes without resolves, the final discard variant now also
+uses the hint if every retained colour loads. The ordinary and resumed variants
+keep the original area. A visible clear still covers the full target, and the
+smaller area still expands to the required tile boundaries.
+
 For ARM Mali drivers that report `VK_EXT_robustness2::nullDescriptor` (tested on
 Mali-G715 `v1.r54p3` / Pixel 9a and Mali-G2 Ultra NX `v1.r56p0` / MT6995),
 `gpu/patches/metal2vulkan` makes five optional features per-device instead of part of the
@@ -636,6 +643,13 @@ line in the GPU host's log counts them.
 An eligible draw with nothing to split, such as a strip of one instance, restarts
 only after an ordinary draw in the same rendering instance: on the Adreno 750 the
 in-pass barrier alone does not always show it what that draw wrote.
+
+After the first split, ordinary colour draws can also leave the rendering open
+when their scissors are disjoint from the next split fetch. A 4 × 8 grid
+conservatively tracks their union across intervening split draws; a shared cell
+forces a restart even if the actual pixels do not overlap. No draw, triangle or
+in-pass barrier is removed. Devices with rasterization ordering do not split.
+
 Draws with visibility results are excluded from both splitting and this restart
 workaround. A non-indexed draw whose vertex shader reads draw bases stays whole,
 but it can still restart the render pass after an ordinary draw if it meets the
