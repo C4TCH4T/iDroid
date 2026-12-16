@@ -540,7 +540,9 @@ the copy-form reference from about 73,662 differing pixels to zero.
 - Clear `DontCare` colour loads to zero.
 - Without the feedback loop, [upstream](https://github.com/steelbrain/metal2vulkan/pull/62)
   enables `VK_EXT_rasterization_order_attachment_access` where available. With this
-  feature, iDroid skips per-draw barriers after the first load-to-read barrier.
+  feature, iDroid skips later per-draw barriers except when a draw reads a memoryless
+  R32Float input attachment after intervening writes. Those reads keep the by-region
+  barrier for signed path coverage (see `pathfill` above).
 - Always order the load before the first in-place read with a `BY_REGION` barrier.
 - On Qualcomm proprietary drivers, use two subpasses for single-sample passes with at least
   one colour attachment. This avoids the Adreno FlexRender direct-mode and GMEM mismatch
