@@ -282,6 +282,7 @@ the switch off and restart iOS if widgets or rounded corners turn black.
 ```sh
 scripts/build-guest.sh                           # tests/guest: metaldev, metaltri, metalsurf, metalblur, metalfetch
 scripts/test-gpu.sh /usr/local/bin/metaltri      # a triangle and a compute pass, read back
+scripts/test-gpu.sh /usr/local/bin/pathfill      # repeated vector fills on one IOSurface
 scripts/test-gpu.sh --record /usr/local/bin/metaldev   # a device object from the record
 scripts/test-gpu.sh --script gpu/tests/regress.sh      # ikernel's tests with a host beside them
 scripts/test-gpu.sh --script gpu/tests/stress.sh       # several at once, one killed in flight
@@ -295,6 +296,12 @@ the library go to the app's `files/dev` and run from there, so the package is no
 involved and a change needs no new one. The Metal bundle is the root's, shared with the
 system of that root: the script puts the build's there where it differs and refuses while
 that system runs. `gpu/tests/lib-tests.sh` runs the library's own tests on the device.
+
+`tests/guest/pathfill.m` draws eight arrows at different scales, then checks filled and
+empty pixels on six rows of each. On iOS 27.2.1 the surface context accumulates signed
+path coverage in a memoryless R32Float attachment. On the Adreno 840, relying on
+rasterization order alone for later reads left horizontal streaks on the last seven
+arrows. A by-region barrier before reading that attachment again keeps the fills intact.
 
 `tests/guest/metalfetch.m` is the attachment-read test: a fragment function that reads
 the colour it draws into (`[[color(n)]]`), checked pixel by pixel against what Metal
