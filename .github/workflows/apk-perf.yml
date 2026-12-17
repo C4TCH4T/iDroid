@@ -80,7 +80,6 @@ jobs:
             "$O"/lib/arm64-v8a/libgsl_alloc_hook.so "$O"/lib/arm64-v8a/libfile_redirect_hook.so \
             build/gpu/driver/
           : > build/gpu/driver/LICENSES.txt
-          tar -tf "$RUNNER_TEMP/official.apk" >/dev/null
 
       - name: GPU library
         run: scripts/build-gpu.sh lib
