@@ -77,3 +77,4 @@ Allow-opt-in-non-coherent-dma-buf-imports-via-Cohere.patch
 Prefer-ordered-input-attachments-over-bare-feedback-.patch
 Uncovered-BGRA10_XR-blends-are-lowered-in-the-fragme.patch
 Preserve-feedback-loop-fallback-alongside-ordered-in.patch
+Keep-render-pass-self-dependencies-identical-across-.patch
