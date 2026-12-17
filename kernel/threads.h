@@ -57,4 +57,30 @@ void kevent_request(bool manager);
 // A workloop has events or a thread request: make sure a thread will serve it.
 void workloop_request(uint64_t id, int32_t qos);
 
+// Active constrained-worker tracking (installed by threads.cpp; null in standalone host
+// unit tests that link shm/kevent/bsd modules without threads.cpp). Entering a blocking
+// host wait on a constrained worker releases its runnable concurrency slot and wakes a
+// queued constrained request so capping runnable workers near ncpu cannot deadlock.
+inline thread_local bool t_constrained_worker = false;
+inline void (*g_blocking_enter)(bool*) = nullptr;
+inline void (*g_blocking_leave)(bool) = nullptr;
+
+struct BlockingGuard {
+  bool active = false;
+  BlockingGuard() {
+    if (__builtin_expect(t_constrained_worker && g_blocking_enter != nullptr, 0))
+      g_blocking_enter(&active);
+  }
+  ~BlockingGuard() {
+    if (__builtin_expect(active && g_blocking_leave != nullptr, 0))
+      g_blocking_leave(active);
+  }
+  BlockingGuard(const BlockingGuard&) = delete;
+  BlockingGuard& operator=(const BlockingGuard&) = delete;
+};
+
+// Test hooks for deterministic workqueue concurrency testing (0 = host ncpu).
+extern int g_max_active_constrained_override;
+int active_constrained_count();
+
 }  // namespace idroid::threads

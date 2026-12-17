@@ -39,6 +39,7 @@
 #include "kevent.h"
 #include "log.h"
 #include "proc.h"
+#include "threads.h"
 #include "torch.h"
 #include "wifi.h"
 #include "memobj.h"
@@ -4264,7 +4265,11 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
         bool done = false;
         if ((e = lo_route(fd, addr, n == B_bind, &done))) *out = Sys::fail(e);
         else if (done) *out = Sys::ok();
-        else *out = n == B_bind ? host(bind(fd, addr.ptr(), addr.len)) : lo_connected(fd, addr, connect_socket(fd, addr));
+        else if (n == B_bind) *out = host(bind(fd, addr.ptr(), addr.len));
+        else {
+          threads::BlockingGuard bg;
+          *out = lo_connected(fd, addr, connect_socket(fd, addr));
+        }
       }
       return true;
     }
@@ -4302,6 +4307,7 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
                             (dst || icmp6_rx) ? addr.ptr() : nullptr,
                             (dst || icmp6_rx) ? &addr.len : nullptr);
           };
+          threads::BlockingGuard bg;
           r = receive();
           if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2])) r = receive();
           if (r >= 8 && a[2] >= 8 && icmp6_rx) {
@@ -4368,7 +4374,10 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
         *out = Sys::fail(d::EPERM_);
         return true;
       }
-      *out = socket_message(fd, a[1], message_flags(a[2]), recv);
+      {
+        threads::BlockingGuard bg;
+        *out = socket_message(fd, a[1], message_flags(a[2]), recv);
+      }
       return true;
     }
     case B_recvmsg_x: case B_sendmsg_x: {
@@ -4390,7 +4399,11 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       uint64_t done = 0;
       for (; done < count; ++done) {
         uint64_t m = a[1] + done * kSize;
-        Sys r = socket_message(fd, m, done ? flags | MSG_DONTWAIT : flags, receive);
+        Sys r;
+        {
+          threads::BlockingGuard bg;
+          r = socket_message(fd, m, done ? flags | MSG_DONTWAIT : flags, receive);
+        }
         if (r.err) {
           if (!done) *out = r;
           break;
@@ -4407,7 +4420,11 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       *out = listen_socket(fd, static_cast<int>(a[1]));
       if (!out->err) kevent::socket_ready(fd);
       return true;
-    case B_accept: case B_accept_nocancel: *out = accept_socket(fd, a[1], a[2]); return true;
+    case B_accept: case B_accept_nocancel: {
+      threads::BlockingGuard bg;
+      *out = accept_socket(fd, a[1], a[2]);
+      return true;
+    }
     case B_shutdown: *out = host(shutdown(fd, a[1])); return true;
     case B_getsockopt: case B_setsockopt:
       *out = socket_option(fd, a, n == B_getsockopt);

@@ -1474,6 +1474,7 @@ Sys psynch_cvwait(const uint64_t* a) {
   // A mutex passed in had waiters when libpthread released it: the kernel hands it on
   // (XNU's mutexdrop) before the waiter sleeps.
   if (a[3]) psynch_mutexdrop(a[3]);
+  threads::BlockingGuard bg;
   long r = syscall(SYS_futex, u, FUTEX_WAIT, seen, tp, nullptr, 0);
   if (r != 0 && errno == ETIMEDOUT) return Sys::fail(d::ETIMEDOUT_);
   return Sys::fail(d::EINTR_);
@@ -1771,8 +1772,10 @@ Sys psynch_rw_lock(int kind, const uint64_t* a) {
 
   rw_enqueue(*q, kind, &self);
   rw_table_unlock();
-  while (!self.granted.load(std::memory_order_acquire))
+  while (!self.granted.load(std::memory_order_acquire)) {
+    threads::BlockingGuard bg;
     syscall(SYS_futex, &self.granted, FUTEX_WAIT_PRIVATE, 0, nullptr, nullptr, 0);
+  }
   return Sys::ok(self.bits);
 }
 
@@ -1959,6 +1962,7 @@ Sys psynch_mutexwait(uint64_t m) {
       if (g->grants.compare_exchange_weak(v, v - 1)) return Sys::ok(0);
       continue;
     }
+    threads::BlockingGuard bg;
     syscall(SYS_futex, &g->grants, FUTEX_WAIT_PRIVATE, 0, nullptr, nullptr, 0);
   }
 }
@@ -2015,8 +2019,12 @@ Sys do_ulock_wait(uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout_n
   // a shared one across processes reports one, which costs at most a needless wake).
   bool unfair = type == 2 || type == 4;
   if (type == 2) ulock_waiter_enter(addr);
-  long r = syscall(SYS_futex, addr, shared ? FUTEX_WAIT : FUTEX_WAIT_PRIVATE,
-                   static_cast<uint32_t>(value), tp, 0, 0);
+  long r;
+  {
+    threads::BlockingGuard bg;
+    r = syscall(SYS_futex, addr, shared ? FUTEX_WAIT : FUTEX_WAIT_PRIVATE,
+                static_cast<uint32_t>(value), tp, 0, 0);
+  }
   int err = r < 0 ? errno : 0;
   uint64_t left = type == 2 ? static_cast<uint64_t>(ulock_waiter_leave(addr)) : 1;
   if (err == ETIMEDOUT) return ulock_result(op, d::ETIMEDOUT_);
@@ -2162,6 +2170,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
   switch (n) {
     case B_exit: do_exit(static_cast<int>(a[0]));
     case B_read: case B_read_nocancel: {
+      threads::BlockingGuard bg;
       ssize_t r = read(static_cast<int>(a[0]), gp<void>(a[1]), a[2]);
       if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2]))
         r = read(static_cast<int>(a[0]), gp<void>(a[1]), a[2]);
@@ -2193,8 +2202,12 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         iovec iov{buf, len};
         return net_dgram_write(fd, &iov, 1);
       }
-      long r = pipe_write(fd, [&] { return write(fd, buf, len); },
-                          [len](size_t written) { return written < len; });
+      long r;
+      {
+        threads::BlockingGuard bg;
+        r = pipe_write(fd, [&] { return write(fd, buf, len); },
+                       [len](size_t written) { return written < len; });
+      }
       if (!guarded && r < 0 && errno == EBADF && (fd == 1 || fd == 2)) {
         // stdout/stderr closed by the guest's setup: keep the text in the kernel log.
         logf("[pid %d fd %d] %.*s", proc::self_pid(), fd,
@@ -2218,6 +2231,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_guarded_pwrite_np:
       return transfer(a[0], true, host(pwrite(static_cast<int>(a[0]), gp<void>(a[2]), a[3], static_cast<off_t>(a[4]))));
     case B_readv: case B_readv_nocancel: {
+      threads::BlockingGuard bg;
       auto* iov = gp<iovec>(a[1]);
       int cnt = static_cast<int>(a[2]);
       ssize_t r = readv(static_cast<int>(a[0]), iov, cnt);
@@ -3112,6 +3126,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       }
       if (ns > 0) {
         struct timespec ts = {static_cast<time_t>(ns / 1000000000), static_cast<long>(ns % 1000000000)};
+        threads::BlockingGuard bg;
         if (nanosleep(&ts, nullptr) < 0 && errno == EINTR) return Sys::fail(d::EINTR_);
       }
       return Sys::fail(d::ETIMEDOUT_);

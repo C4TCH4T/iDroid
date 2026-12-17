@@ -17,6 +17,7 @@
 #include <ucontext.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -152,7 +153,7 @@ struct WorkerReport {
 
 bool test_worker_reminted_port() {
   using namespace idroid;
-  threads::g_reg = {0, reinterpret_cast<uint64_t>(remint_worker_upcall), 16384, 16, 8};
+  threads::g_reg = {0, reinterpret_cast<uint64_t>(remint_worker_upcall), 16384, 0, 16, 8};
   ThreadHost* th = thread_prepare();
   ucontext_t uc{};
   trap::Ctx ctx{&uc, th};
@@ -240,7 +241,7 @@ bool test_worker_reminted_port() {
 
 bool test_workloop_servicer_rebind() {
   using namespace idroid;
-  threads::g_reg = {0, reinterpret_cast<uint64_t>(workloop_rebind_upcall), 16384, 16, 8};
+  threads::g_reg = {0, reinterpret_cast<uint64_t>(workloop_rebind_upcall), 16384, 0, 16, 8};
   ucontext_t uc{};
   trap::Ctx ctx{&uc, current_thread()};
 
@@ -305,7 +306,7 @@ constexpr uint32_t kDropCycles = 16;
 
 bool test_repeated_drop_bounded_ports() {
   using namespace idroid;
-  threads::g_reg = {0, reinterpret_cast<uint64_t>(bounded_drop_upcall), 16384, 16, 8};
+  threads::g_reg = {0, reinterpret_cast<uint64_t>(bounded_drop_upcall), 16384, 0, 16, 8};
   ucontext_t uc{};
   trap::Ctx ctx{&uc, current_thread()};
 
@@ -628,6 +629,146 @@ bool run_in_fork(bool (*fn)()) {
   return wait(&status) >= 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
+// ---- Constrained active-concurrency cap, BlockingGuard admission, and spin/sleep stress ----
+std::atomic<int> g_cap_in_flight{0};
+std::atomic<int> g_cap_peak{0};
+std::atomic<int> g_cap_done{0};
+
+[[noreturn]] void cap_worker_upcall(uint64_t, uint64_t, uint64_t, const uint64_t*, uint64_t,
+                                    uint64_t) {
+  int cur = g_cap_in_flight.fetch_add(1, std::memory_order_acq_rel) + 1;
+  int prev = g_cap_peak.load(std::memory_order_relaxed);
+  while (cur > prev && !g_cap_peak.compare_exchange_weak(prev, cur, std::memory_order_relaxed)) {}
+  // Hold the core briefly without blocking so excess queued constrained requests must wait.
+  uint64_t spin = 0;
+  for (int i = 0; i < 400000; ++i) spin += static_cast<uint64_t>(i);
+  if (spin == 1) asm volatile("");
+  g_cap_in_flight.fetch_sub(1, std::memory_order_acq_rel);
+  g_cap_done.fetch_add(1, std::memory_order_release);
+  guest_darwin_trap(idroid::gen::B_workq_kernreturn, 0x004 /* WQOPS_THREAD_RETURN */);
+  for (;;) asm volatile("wfe");
+}
+
+std::atomic<int> g_blk_seq{0};
+std::atomic<uint32_t>* g_blk_gate = nullptr;
+std::atomic<int> g_blk_done{0};
+
+[[noreturn]] void blocking_worker_upcall(uint64_t, uint64_t, uint64_t, const uint64_t*, uint64_t,
+                                         uint64_t) {
+  using namespace idroid::gen;
+  int id = g_blk_seq.fetch_add(1, std::memory_order_acq_rel);
+  if (id < 2) {
+    // First two workers fill the max_active=2 cap and block in ulock_wait until the 3rd runs.
+    while (g_blk_gate->load(std::memory_order_acquire) == 0) {
+      guest_darwin_trap(B_ulock_wait, 1 /* UL_COMPARE_AND_WAIT */,
+                        reinterpret_cast<uint64_t>(g_blk_gate), 0, 0);
+    }
+  } else {
+    g_blk_gate->store(1, std::memory_order_release);
+    guest_darwin_trap(B_ulock_wake, 1 | 0x100 /* UL_COMPARE_AND_WAIT | ULF_WAKE_ALL */,
+                      reinterpret_cast<uint64_t>(g_blk_gate), 0);
+  }
+  g_blk_done.fetch_add(1, std::memory_order_release);
+  guest_darwin_trap(B_workq_kernreturn, 0x004 /* WQOPS_THREAD_RETURN */);
+  for (;;) asm volatile("wfe");
+}
+
+bool test_constrained_cap_and_blocking() {
+  using namespace idroid;
+  threads::g_max_active_constrained_override = 2;
+  ThreadHost* th = thread_prepare();
+  ucontext_t uc{};
+  trap::Ctx ctx{&uc, th};
+
+  // Part 1: 6 CPU-bound constrained requests with max_active=2 must never run >2 at once.
+  g_cap_in_flight.store(0);
+  g_cap_peak.store(0);
+  g_cap_done.store(0);
+  threads::g_reg = {0, reinterpret_cast<uint64_t>(cap_worker_upcall), 16384, 0, 16, 8};
+  uint64_t req6[4] = {0x020 /* WQOPS_QUEUE_REQTHREADS */, 0, 6, 0x00000400ull /* constrained */};
+  if (threads::workq_kernreturn(ctx, req6).err != 0) return false;
+  for (int i = 0; i < 4000 && g_cap_done.load(std::memory_order_acquire) < 6; ++i) usleep(1000);
+  if (g_cap_done.load() != 6) {
+    fprintf(stderr, "constrained cap: only %d/6 completed\n", g_cap_done.load());
+    return false;
+  }
+  if (g_cap_peak.load() > 2) {
+    fprintf(stderr, "constrained cap exceeded: peak=%d > 2\n", g_cap_peak.load());
+    return false;
+  }
+  for (int i = 0; i < 200 && threads::active_constrained_count() != 0; ++i) usleep(1000);
+  if (threads::active_constrained_count() != 0) {
+    fprintf(stderr, "constrained cap leaked active count: %d\n", threads::active_constrained_count());
+    return false;
+  }
+
+  // Part 2: 2 constrained workers block in ulock_wait (filling max_active=2); a 3rd constrained
+  // worker must still be admitted via BlockingGuard to wake them (no deadlock).
+  uint64_t gate_addr = 0x170000000ull;
+  if (vm::map_anon(&gate_addr, vm::kPage, 0, 1 /* ANYWHERE */, 3) != 0) return false;
+  g_blk_gate = reinterpret_cast<std::atomic<uint32_t>*>(gate_addr);
+  g_blk_gate->store(0, std::memory_order_relaxed);
+  g_blk_seq.store(0);
+  g_blk_done.store(0);
+  threads::g_reg = {0, reinterpret_cast<uint64_t>(blocking_worker_upcall), 16384, 0, 16, 8};
+  uint64_t req3[4] = {0x020, 0, 3, 0x00000400ull};
+  if (threads::workq_kernreturn(ctx, req3).err != 0) return false;
+  for (int i = 0; i < 3000 && g_blk_done.load(std::memory_order_acquire) < 3; ++i) usleep(1000);
+  if (g_blk_done.load() != 3) {
+    fprintf(stderr, "blocking admission deadlocked: done=%d/3 gate=%u active=%d\n", g_blk_done.load(),
+            g_blk_gate->load(), threads::active_constrained_count());
+    return false;
+  }
+  for (int i = 0; i < 200 && threads::active_constrained_count() != 0; ++i) usleep(1000);
+  if (threads::active_constrained_count() != 0) {
+    fprintf(stderr, "blocking admission leaked active count: %d\n", threads::active_constrained_count());
+    return false;
+  }
+  return true;
+}
+
+std::atomic<int> g_stress_done{0};
+
+[[noreturn]] void stress_worker_upcall(uint64_t, uint64_t, uint64_t, const uint64_t*, uint64_t,
+                                       uint64_t) {
+  g_stress_done.fetch_add(1, std::memory_order_release);
+  guest_darwin_trap(idroid::gen::B_workq_kernreturn, 0x004 /* WQOPS_THREAD_RETURN */);
+  for (;;) asm volatile("wfe");
+}
+
+bool test_constrained_spin_sleep_stress() {
+  using namespace idroid;
+  threads::g_max_active_constrained_override = 4;
+  ThreadHost* th = thread_prepare();
+  ucontext_t uc{};
+  trap::Ctx ctx{&uc, th};
+  g_stress_done.store(0);
+  threads::g_reg = {0, reinterpret_cast<uint64_t>(stress_worker_upcall), 16384, 0, 16, 8};
+
+  // Span the 50 us spin-to-sleep transition boundary repeatedly to catch any wake/sleep race.
+  const int delays_us[4] = {0, 20, 55, 130};
+  int expected = 0;
+  for (int round = 0; round < 60; ++round) {
+    uint64_t req[4] = {0x020, 0, 4, 0x00000400ull};
+    if (threads::workq_kernreturn(ctx, req).err != 0) return false;
+    expected += 4;
+    for (int i = 0; i < 2000 && g_stress_done.load(std::memory_order_acquire) < expected; ++i)
+      usleep(500);
+    if (g_stress_done.load() != expected) {
+      fprintf(stderr, "spin/sleep stress lost wakeup at round %d: done=%d/%d\n", round,
+              g_stress_done.load(), expected);
+      return false;
+    }
+    if (delays_us[round & 3] > 0) usleep(static_cast<useconds_t>(delays_us[round & 3]));
+  }
+  for (int i = 0; i < 200 && threads::active_constrained_count() != 0; ++i) usleep(1000);
+  if (threads::active_constrained_count() != 0) {
+    fprintf(stderr, "spin/sleep stress leaked active count: %d\n", threads::active_constrained_count());
+    return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 int main() {
@@ -643,7 +784,9 @@ int main() {
   if (!run_in_fork(test_workloop_servicer_rebind)) return 1;
   if (!run_in_fork(test_repeated_drop_bounded_ports)) return 1;
   if (!run_in_fork(test_kqueue_close_reclaims_slots_and_knotes)) return 1;
-  threads::g_reg = {0, reinterpret_cast<uint64_t>(manager), 16384, 16, 8};
+  if (!run_in_fork(test_constrained_cap_and_blocking)) return 1;
+  if (!run_in_fork(test_constrained_spin_sleep_stress)) return 1;
+  threads::g_reg = {0, reinterpret_cast<uint64_t>(manager), 16384, 0, 16, 8};
   if (!delivered(1)) return 1;
   auto child = proc::fork();
   if (child.err) return 1;
