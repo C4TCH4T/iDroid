@@ -224,11 +224,13 @@ void* touch_main(void* arg) {
   return nullptr;
 }
 
-uint64_t now_ms() {
+uint64_t now_us() {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
-  return static_cast<uint64_t>(ts.tv_sec) * 1000 + static_cast<uint64_t>(ts.tv_nsec) / 1000000;
+  return static_cast<uint64_t>(ts.tv_sec) * 1000000ULL + static_cast<uint64_t>(ts.tv_nsec) / 1000ULL;
 }
+
+uint64_t now_ms() { return now_us() / 1000ULL; }
 
 // Reads the picture into `out` as RGBA. Returns a hash of it, or 0 if there is none.
 uint64_t scan(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height) {
@@ -358,12 +360,14 @@ void* serve_client(void* arg) {
         seen_host = g_host_changes;
         continue;
       }
-      const uint64_t now = now_ms();
-      const uint64_t gap = 1000 / kMaxFps;
-      if (now - scanned_at < gap) {
+      const uint64_t now = now_us();
+      const int cap_fps = g_refresh_hz > 0 && g_refresh_hz < kMaxFps ? g_refresh_hz : kMaxFps;
+      // Leave 10% VSync-jitter headroom so steady refresh-rate swaps do not phase-beat against the cap.
+      const uint64_t gap_us = 900000ULL / static_cast<uint64_t>(cap_fps);
+      if (scanned_at && now - scanned_at < gap_us) {
         struct timespec until;
         clock_gettime(CLOCK_REALTIME, &until);
-        const uint64_t rem_ns = (gap - (now - scanned_at)) * 1000000ULL;
+        const uint64_t rem_ns = (gap_us - (now - scanned_at)) * 1000ULL;
         until.tv_sec += static_cast<time_t>((until.tv_nsec + rem_ns) / 1000000000ULL);
         until.tv_nsec = static_cast<long>((until.tv_nsec + rem_ns) % 1000000000ULL);
         pthread_cond_timedwait(&g_cond, &g_lock, &until);
@@ -410,7 +414,7 @@ void* serve_client(void* arg) {
         break;
       continue;
     }
-    scanned_at = now_ms();
+    scanned_at = now_us();
     uint32_t w = 0, h = 0;
     uint64_t hash = scan(&out, &w, &h);
     if (!hash || hash == sent_hash) continue;  // nothing to show, or the same picture again
