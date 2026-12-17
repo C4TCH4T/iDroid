@@ -320,7 +320,8 @@ void* serve_client(void* arg) {
     return nullptr;
   }
   std::vector<uint8_t> out;
-  uint64_t sent_hash = 0, scanned_at = 0;
+  uint64_t sent_hash = 0;
+  ScanPacer pacer;
   int sent_power = -1;
   uint32_t sent_brightness = 0;
   uint32_t sent_sensor_us[kSensors + 1] = {};  // a new client samples nothing
@@ -339,6 +340,7 @@ void* serve_client(void* arg) {
     int sensor = 0;
     bool cursor_img = false;
     bool cursor_pos_changed = false;
+    int scan_cap_fps = kMaxFps;
 
     pthread_mutex_lock(&g_lock);
     while (true) {
@@ -362,17 +364,17 @@ void* serve_client(void* arg) {
       }
       const uint64_t now = now_us();
       const int cap_fps = g_refresh_hz > 0 && g_refresh_hz < kMaxFps ? g_refresh_hz : kMaxFps;
-      // Leave 10% VSync-jitter headroom so steady refresh-rate swaps do not phase-beat against the cap.
-      const uint64_t gap_us = 900000ULL / static_cast<uint64_t>(cap_fps);
-      if (scanned_at && now - scanned_at < gap_us) {
+      const uint64_t rem_us = pacer.wait_us(now, cap_fps);
+      if (rem_us > 0) {
         struct timespec until;
         clock_gettime(CLOCK_REALTIME, &until);
-        const uint64_t rem_ns = (gap_us - (now - scanned_at)) * 1000ULL;
+        const uint64_t rem_ns = rem_us * 1000ULL;
         until.tv_sec += static_cast<time_t>((until.tv_nsec + rem_ns) / 1000000000ULL);
         until.tv_nsec = static_cast<long>((until.tv_nsec + rem_ns) % 1000000000ULL);
         pthread_cond_timedwait(&g_cond, &g_lock, &until);
         continue;
       }
+      scan_cap_fps = cap_fps;
       seen = g_changes;
       seen_host = g_host_changes;
       break;
@@ -414,7 +416,7 @@ void* serve_client(void* arg) {
         break;
       continue;
     }
-    scanned_at = now_us();
+    pacer.note_scan(now_us(), scan_cap_fps);
     uint32_t w = 0, h = 0;
     uint64_t hash = scan(&out, &w, &h);
     if (!hash || hash == sent_hash) continue;  // nothing to show, or the same picture again

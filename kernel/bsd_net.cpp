@@ -4292,9 +4292,12 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
           if (a[2]) memobj::prepare_write(a[1], a[2]);
           sockaddr_storage icmp_peer{};
           socklen_t icmp_peer_len = 0;
-          r = icmp_recv_packet(fd, a[2] ? gp<uint8_t>(a[1]) : nullptr, a[2],
-                               message_flags(a[3]), dst ? &icmp_peer : nullptr,
-                               dst ? &icmp_peer_len : nullptr);
+          const int rflags = message_flags(a[3]);
+          {
+            threads::BlockingGuard bg(!(rflags & MSG_DONTWAIT));
+            r = icmp_recv_packet(fd, a[2] ? gp<uint8_t>(a[1]) : nullptr, a[2], rflags,
+                                 dst ? &icmp_peer : nullptr, dst ? &icmp_peer_len : nullptr);
+          }
           if (r >= 0 && dst && icmp_peer_len > 0) {
             memcpy(&addr.storage, &icmp_peer, icmp_peer_len);
             addr.len = icmp_peer_len;
@@ -4307,9 +4310,11 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
                             (dst || icmp6_rx) ? addr.ptr() : nullptr,
                             (dst || icmp6_rx) ? &addr.len : nullptr);
           };
-          threads::BlockingGuard bg;
-          r = receive();
-          if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2])) r = receive();
+          {
+            threads::BlockingGuard bg(!(rflags & MSG_DONTWAIT));
+            r = receive();
+            if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2])) r = receive();
+          }
           if (r >= 8 && a[2] >= 8 && icmp6_rx) {
             uint8_t hdr8[8];
             if (copy_in(hdr8, a[1], 8)) {
@@ -4363,8 +4368,12 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       auto send = [&] {
         return sendto(fd, gp<void>(a[1]), a[2], sflags, a[4] ? addr.ptr() : nullptr, a[4] ? addr.len : 0);
       };
-      long r = e ? -1 : send();
-      if (!e && r < 0 && !a[4] && net_lo_reconnect(fd)) r = send();
+      long r = -1;
+      if (!e) {
+        threads::BlockingGuard bg(!(sflags & MSG_DONTWAIT));
+        r = send();
+        if (r < 0 && !a[4] && net_lo_reconnect(fd)) r = send();
+      }
       *out = e ? Sys::fail(e) : lo_sent(addr, dgram, r, a[2]);
       return true;
     }
@@ -4374,9 +4383,10 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
         *out = Sys::fail(d::EPERM_);
         return true;
       }
+      const int mflags = message_flags(a[2]);
       {
-        threads::BlockingGuard bg;
-        *out = socket_message(fd, a[1], message_flags(a[2]), recv);
+        threads::BlockingGuard bg(!(mflags & MSG_DONTWAIT));
+        *out = socket_message(fd, a[1], mflags, recv);
       }
       return true;
     }
@@ -4399,10 +4409,11 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       uint64_t done = 0;
       for (; done < count; ++done) {
         uint64_t m = a[1] + done * kSize;
+        const int mflags = done ? (flags | MSG_DONTWAIT) : flags;
         Sys r;
         {
-          threads::BlockingGuard bg;
-          r = socket_message(fd, m, done ? flags | MSG_DONTWAIT : flags, receive);
+          threads::BlockingGuard bg(!(mflags & MSG_DONTWAIT));
+          r = socket_message(fd, m, mflags, receive);
         }
         if (r.err) {
           if (!done) *out = r;

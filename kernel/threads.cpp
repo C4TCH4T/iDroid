@@ -31,6 +31,7 @@ namespace idroid::threads {
 Registration g_reg;
 bool g_qos_nice = true;
 int g_max_active_constrained_override = 0;
+int g_fail_worker_create_count = 0;
 
 namespace {
 int g_base_nice = 0;           // the process's niceness at its start (inherited by forks)
@@ -145,47 +146,12 @@ constexpr uint64_t kKeventListLen = 16, kKevSize = 72, kKeventDataSize = 32 * 10
 std::atomic<bool> g_kevent_requested[2];  // [0] normal, [1] manager
 std::atomic<bool> g_manager_busy{false};  // one event manager thread at a time
 
-enum WakeState : int {
-  kIdleSpin = 0,   // parked on g_idle, spinning briefly before sleeping
-  kReady = 1,      // assigned a request by start_worker
-  kIdleSleep = 2,  // committed to FUTEX_WAIT_PRIVATE(&wake, kIdleSleep)
-};
-
-// Brief userspace spin window for a constrained worker finishing a request (e.g. back-to-back
-// dispatch_apply scanline passes in QuartzCore's software renderer): avoids thousands of kernel
-// futex wake/wait transitions per second without starving sibling processes on multi-app loads.
-constexpr uint64_t kConstrainedSpinUs = 50;
-
-inline uint64_t read_spin_clock() {
-#ifdef __aarch64__
-  uint64_t v;
-  __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v));
-  return v;
-#else
-  struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
-#endif
-}
-
-inline uint64_t spin_clock_ticks_us(uint64_t us) {
-#ifdef __aarch64__
-  static const uint64_t freq = [] {
-    uint64_t f;
-    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
-    return f ? f : 19200000ULL;
-  }();
-  return (freq * us) / 1000000ULL;
-#else
-  return us * 1000ULL;
-#endif
-}
-
 struct Worker {
   uint64_t stack_base;  // guard page at stack_base
+  uint64_t map_size = 0;
   uint32_t port;
   uint64_t port_key = 0;
-  std::atomic<int> wake{kIdleSpin};
+  std::atomic<int> wake{0};
   Request req{};
   Worker* next_idle = nullptr;
   uint64_t serving_wl = 0;
@@ -200,8 +166,8 @@ struct WakeBatch {
   int count = 0;
 
   static void wake_one(Worker* w) {
-    if (w->wake.exchange(kReady, std::memory_order_acq_rel) == kIdleSleep)
-      futex(&w->wake, FUTEX_WAKE_PRIVATE, 1);
+    w->wake.store(1, std::memory_order_release);
+    futex(&w->wake, FUTEX_WAKE_PRIVATE, 1);
   }
 
   void push(Worker* w) {
@@ -344,6 +310,7 @@ Worker* new_worker() {
   vm::protect(base, vm::kPage, 0);  // guard
   auto* w = new Worker;
   w->stack_base = base;
+  w->map_size = size;
   w->port = ipc::kobject_port(mig::Kobj::kThread, 0);
   w->port_key = ipc::kobject_key(w->port, mig::Kobj::kThread);
   ++g_nworkers;
@@ -413,12 +380,22 @@ void start_worker(const Request& rq, WakeBatch* batch) {
   pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
   pthread_attr_setstacksize(&attr, 64 * 1024);
   pthread_t t;
-  if (create_host_thread(&t, &attr, host_thread_main, s) != 0) {
+  int create_err = 0;
+  if (g_fail_worker_create_count > 0) {
+    --g_fail_worker_create_count;
+    create_err = EAGAIN;
+  } else {
+    create_err = create_host_thread(&t, &attr, host_thread_main, s);
+  }
+  if (create_err != 0) {
     delete s;
     if (constrained) {
       --g_constrained;
       g_active_constrained.fetch_sub(1, std::memory_order_seq_cst);
     }
+    ipc::kobject_destroy(w->port);
+    ipc::port_deallocate(w->port);
+    vm::deallocate(w->stack_base, w->map_size);
     --g_nworkers;
     delete w;
     logf("ikernel: workqueue: thread failed");
@@ -459,7 +436,6 @@ void sync_worker_port(ThreadHost* th, Worker* w) {
 
 // Blocks until start_worker hands this worker a request (w->req).
 void park_until_request(Worker* w) {
-  const bool was_constrained = w->constrained;
   t_constrained_worker = false;
   {
     Hold h(g_wq_lock);
@@ -489,27 +465,12 @@ void park_until_request(Worker* w) {
       t_constrained_worker = c;
       return;
     }
-    w->wake.store(was_constrained ? kIdleSpin : kIdleSleep, std::memory_order_release);
+    w->wake.store(0, std::memory_order_release);
     w->next_idle = g_idle;
     g_idle = w;
   }
-  if (was_constrained) {
-    const uint64_t deadline = read_spin_clock() + spin_clock_ticks_us(kConstrainedSpinUs);
-    while (w->wake.load(std::memory_order_acquire) == kIdleSpin) {
-      if (read_spin_clock() >= deadline) break;
-#ifdef __aarch64__
-      __asm__ volatile("yield" ::: "memory");
-#endif
-    }
-    int expected = kIdleSpin;
-    if (w->wake.compare_exchange_strong(expected, kIdleSleep, std::memory_order_acq_rel)) {
-      while (w->wake.load(std::memory_order_acquire) == kIdleSleep)
-        futex(&w->wake, FUTEX_WAIT_PRIVATE, kIdleSleep);
-    }
-  } else {
-    while (w->wake.load(std::memory_order_acquire) == kIdleSleep)
-      futex(&w->wake, FUTEX_WAIT_PRIVATE, kIdleSleep);
-  }
+  while (!w->wake.load(std::memory_order_acquire))
+    futex(&w->wake, FUTEX_WAIT_PRIVATE, 0);
   t_constrained_worker = w->constrained;
 }
 
@@ -643,6 +604,11 @@ void workloop_request(uint64_t id, int32_t qos) {
 }
 
 int active_constrained_count() { return g_active_constrained.load(std::memory_order_seq_cst); }
+
+int worker_count() {
+  Hold h(g_wq_lock);
+  return g_nworkers;
+}
 
 void reset_after_fork() {
   t_worker = nullptr;

@@ -1110,7 +1110,11 @@ bool anonymous_pipe(int fd) {
 template <typename Write, typename ShortWrite>
 ssize_t pipe_write(int fd, Write op, ShortWrite short_write) {
   int flags = fcntl(fd, F_GETFL);
-  if (flags < 0 || !(flags & O_NOATIME) || !anonymous_pipe(fd)) return op();
+  const bool may_block = flags < 0 || !(flags & O_NONBLOCK);
+  if (flags < 0 || !(flags & O_NOATIME) || !anonymous_pipe(fd)) {
+    threads::BlockingGuard bg(may_block);
+    return op();
+  }
   sigset_t set, old, pending;
   sigemptyset(&set);
   sigaddset(&set, SIGPIPE);
@@ -1120,7 +1124,11 @@ ssize_t pipe_write(int fd, Write op, ShortWrite short_write) {
     return -1;
   }
   bool had = sigpending(&pending) != 0 || sigismember(&pending, SIGPIPE);
-  ssize_t result = op();
+  ssize_t result;
+  {
+    threads::BlockingGuard bg(may_block);
+    result = op();
+  }
   int saved = errno;
   // Linux can signal after copying some bytes when the reader closes during
   // a blocking write. In that case the syscall returns progress, not EPIPE.
@@ -2202,12 +2210,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         iovec iov{buf, len};
         return net_dgram_write(fd, &iov, 1);
       }
-      long r;
-      {
-        threads::BlockingGuard bg;
-        r = pipe_write(fd, [&] { return write(fd, buf, len); },
-                       [len](size_t written) { return written < len; });
-      }
+      long r = pipe_write(fd, [&] { return write(fd, buf, len); },
+                          [len](size_t written) { return written < len; });
       if (!guarded && r < 0 && errno == EBADF && (fd == 1 || fd == 2)) {
         // stdout/stderr closed by the guest's setup: keep the text in the kernel log.
         logf("[pid %d fd %d] %.*s", proc::self_pid(), fd,

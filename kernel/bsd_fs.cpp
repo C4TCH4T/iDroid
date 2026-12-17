@@ -1488,10 +1488,11 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       struct pollfd* gfds = gp<struct pollfd>(a[0]);
       std::vector<struct pollfd> fds(gfds, gfds + nfds);
       for (auto& f : fds) f.events = static_cast<short>((f.events & 0x3f) | ((f.events & 0xc0) ? POLLIN : 0));
+      const int timeout = static_cast<int>(a[2]);
       int r;
       {
-        threads::BlockingGuard bg;
-        r = poll(fds.data(), nfds, static_cast<int>(a[2]));
+        threads::BlockingGuard bg(timeout != 0);
+        r = poll(fds.data(), nfds, timeout);
       }
       if (r < 0) { *out = Sys::fail(d::err(errno)); return true; }
       for (uint32_t i = 0; i < nfds; ++i) {
@@ -1533,7 +1534,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       }
       int r;
       {
-        threads::BlockingGuard bg;
+        threads::BlockingGuard bg(timeout != 0);
         r = poll(fds.data(), fds.size(), timeout);
       }
       if (r < 0) { *out = Sys::fail(d::err(errno)); return true; }
@@ -1555,8 +1556,9 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       return true;
     }
     case B_flock: {
-      threads::BlockingGuard bg;
-      *out = host(flock(static_cast<int>(a[0]), static_cast<int>(a[1])));
+      const int op = static_cast<int>(a[1]);
+      threads::BlockingGuard bg(!(op & LOCK_NB));
+      *out = host(flock(static_cast<int>(a[0]), op));
       return true;
     }
     case B_getdtablesize: *out = Sys::ok(1000); return true;

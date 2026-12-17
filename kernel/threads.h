@@ -67,8 +67,8 @@ inline void (*g_blocking_leave)(bool) = nullptr;
 
 struct BlockingGuard {
   bool active = false;
-  BlockingGuard() {
-    if (__builtin_expect(t_constrained_worker && g_blocking_enter != nullptr, 0))
+  explicit BlockingGuard(bool may_block = true) {
+    if (__builtin_expect(may_block && t_constrained_worker && g_blocking_enter != nullptr, 0))
       g_blocking_enter(&active);
   }
   ~BlockingGuard() {
@@ -79,8 +79,10 @@ struct BlockingGuard {
   BlockingGuard& operator=(const BlockingGuard&) = delete;
 };
 
-// Test hooks for deterministic workqueue concurrency testing (0 = host ncpu).
-extern int g_max_active_constrained_override;
+// Test hooks for deterministic workqueue concurrency and error-path testing.
+extern int g_max_active_constrained_override;  // 0 = host ncpu
+extern int g_fail_worker_create_count;         // >0: simulate create_host_thread failure
 int active_constrained_count();
+int worker_count();
 
 }  // namespace idroid::threads
