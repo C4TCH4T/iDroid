@@ -1436,6 +1436,14 @@ public final class SettingsActivity extends Activity {
         ui.switchRow(g, getString(R.string.settings_performance),
                 getString(R.string.settings_performance_detail), PerformanceOverlay.enabled(this),
                 (button, checked) -> PerformanceOverlay.setEnabled(this, checked));
+        if (current == Device.PHONE) {
+            ui.switchRow(g, getString(R.string.settings_low_memory),
+                    getString(R.string.settings_low_memory_detail), GuestFiles.lowMemory(this),
+                    (button, checked) -> {
+                        GuestFiles.setLowMemory(this, checked);
+                        button.post(this::render);
+                    });
+        }
         boolean turnip = Gpu.carriesTurnip(this);
         boolean renderBox = current == Device.PHONE && Gpu.supportsHost()
                 && new java.io.File(getApplicationInfo().nativeLibraryDir, Gpu.HOST).isFile();

@@ -29,6 +29,25 @@ final class GuestFiles {
 
     private GuestFiles() { }
 
+    /** Low-memory mode: shut a few unused, idle iOS daemons down at the next boot. */
+    static final String LOW_MEMORY = "low-memory-mode";
+    /** Unused background daemons measured at about 0.6 GB RSS together (ported from 520Yui940/iDroid). */
+    private static final String[] LOW_MEMORY_DAEMONS = {
+        "com.apple.geod",
+        "com.apple.replayd",
+        "com.apple.mobilerepaird",
+        "com.apple.safetyalertsd",
+        "com.apple.sleepd",
+    };
+
+    static boolean lowMemory(Context c) {
+        return c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(LOW_MEMORY, false);
+    }
+
+    static void setLowMemory(Context c, boolean on) {
+        c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putBoolean(LOW_MEMORY, on).apply();
+    }
+
     static void install(Context c, File root, boolean enableCamera, boolean enableSileo) {
         Device device = Device.current(c);
         if (device == Device.MAC) {
@@ -52,6 +71,7 @@ final class GuestFiles {
         // With the launch daemons of the bootstrap's packages where that setting is on: a
         // boot without it (off, or a safe boot) runs none of them.
         daemonJobs(c, root, enableSileo && SileoBootstrap.isInstalled(root));
+        applyLowMemoryDaemons(root, lowMemory(c));
         shallowFramebuffer(root);
         timeZone(root, device);
         registry(c, root);
@@ -203,6 +223,46 @@ final class GuestFiles {
      * a root needs (an older prune version, a missing stamp, iDroid's jobs, the guest daemons
      * present) and changes nothing where it is current, so it runs before every boot.
      */
+    /**
+     * Adds or removes the low-memory daemons in launchd's disabled.plist. Only those keys are
+     * touched, so turning the mode off restores exactly the stock set.
+     */
+    private static void applyLowMemoryDaemons(File root, boolean enabled) {
+        File f = new File(root, "private/var/db/com.apple.xpc.launchd/disabled.plist");
+        if (!f.isFile()) return;
+        try {
+            String xml = new String(readAll(f), java.nio.charset.StandardCharsets.UTF_8);
+            int closeDict = xml.lastIndexOf("</dict>");
+            if (closeDict < 0) return;
+            String updated = xml;
+            if (enabled) {
+                StringBuilder add = new StringBuilder();
+                for (String key : LOW_MEMORY_DAEMONS) {
+                    String tag = "<key>" + key + "</key>";
+                    if (!updated.contains(tag)) add.append("\t\t").append(tag).append("\n\t\t<true/>\n");
+                }
+                if (add.length() > 0)
+                    updated = updated.substring(0, closeDict) + add + updated.substring(closeDict);
+            } else {
+                for (String key : LOW_MEMORY_DAEMONS) {
+                    String regex = "(?m)^[ \\t]*<key>" + java.util.regex.Pattern.quote(key)
+                            + "</key>\\r?\\n[ \\t]*<true/>\\r?\\n?";
+                    updated = updated.replaceAll(regex, "");
+                }
+            }
+            if (updated.equals(xml)) return;
+            File fresh = new File(f.getPath() + ".new");
+            try (OutputStream out = new FileOutputStream(fresh)) {
+                out.write(updated.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            fresh.setReadable(true, false);
+            if (!fresh.renameTo(f)) throw new IOException("cannot update " + f);
+            Log.i(TAG, "Low-memory daemons " + (enabled ? "disabled" : "restored") + " in disabled.plist");
+        } catch (IOException e) {
+            Log.w(TAG, "cannot update launchd disabled.plist for low-memory mode", e);
+        }
+    }
+
     private static void daemonJobs(Context c, File root, boolean packages) {
         if (!new File(root, "System/Library/xpc/launchd.plist").exists()
                 && !new File(root, "System/Library/xpc/launchd.plist.orig").exists()) return;
