@@ -343,7 +343,7 @@ index 0dbdc52d8a3b569d85f26afb3011a319233d906d..8b1127f6ea5b0f6c744962b3b0e633fe
      let config = RvgGraphicsDeviceConfig {
          struct_size: size_of::<RvgGraphicsDeviceConfig>() as u32,
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform.rs b/crates/reims-vgpu-vulkan/src/rt_platform.rs
-index 5b14bcc9b43e71adaf0382c1ec48769268a0fc38..25242528742718592bae70aa3a606ed03127cba2 100644
+index e248c15453768c27f07bfa193e0fd989e2da1817..dbc03814ad30f3a8c43d9e963e110861b100e49c 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform.rs
 @@ -97,7 +97,7 @@ use crate::os::{OsClock, OsThreads, OsVm};

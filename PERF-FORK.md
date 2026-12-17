@@ -20,8 +20,7 @@ the patches.
 | #2876 | kernel/iosurface: skip orphan collection in reset_after_fork |
 | #2818 | app: offer experimental SwiftUI GPU acceleration on full iPhone GPU boots |
 | #1803 | gpu: bound shadow Held lists per mip level and coalesce mip barriers |
-| #2307 | gpu/patches/metal2vulkan: skip empty-pass fetch restarts and preserve single-triangle tails |
-| #2496 | gpu: avoid unnecessary full-frame work in scissored glass passes |
+| #2307 | gpu/patches/metal2vulkan: skip empty-pass fetch restarts and preserve single-triangle tails (merged onto the newer split-instances logic) |
 | #2714 | gpu: fix horizontal streaks in repeated vector fills on Adreno 840 |
 | #2371 | gpu, ikernel: add Android Shared pool host over AHardwareBuffer BLOBs |
 | #2198 | gpu: lower uncovered BGRA10_XR blends in the fragment shader |
@@ -30,8 +29,10 @@ the patches.
 Merges needed to combine them: `kernel/gpu.{cpp,h}` and `kernel/gpu_link.h`
 (#2617 ↔ #2618: both add GPU-link operations; `kShown = 16`, new
 `kFrameThread = 17`), and the `gpu/patches/*/series` manifests (new patch
-files appended in order). PR #2688 was deferred: it overlaps #2900's IOKit
-allocation refactor.
+files appended in order; `scripts/gpu-sources.sh save` normalizes the applied
+patch contents). PR #2688 was deferred: it overlaps #2900's IOKit allocation
+refactor. PR #2496 (scissored glass passes) was also deferred: its scissor-grid
+rework conflicts with the newer split-instances logic in `draw_one`.
 
 ### Ported from forks
 

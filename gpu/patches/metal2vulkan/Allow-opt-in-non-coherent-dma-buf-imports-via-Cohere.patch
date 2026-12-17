@@ -27,7 +27,7 @@ Signed-off-by: Catalin Stochita <stochitacatalin@gmail.com>
  4 files changed, 169 insertions(+), 28 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/coherence.rs b/crates/metal2vulkan-runtime/src/coherence.rs
-index cfd1a2abef0cfd558842fade58e7ede1f26fd685..99af20af0aa0b81cd1bfc5bc2750810bfa5e749a 100644
+index 34fdda2b29477434dac3a1a2d9697789124f3e01..aa3b2c1806ceeb0f1eb40fb5f7efd0a97c010b0c 100644
 --- a/crates/metal2vulkan-runtime/src/coherence.rs
 +++ b/crates/metal2vulkan-runtime/src/coherence.rs
 @@ -52,14 +52,18 @@

@@ -653,12 +653,6 @@ An eligible draw with nothing to split, such as a strip of one instance, restart
 only after an ordinary draw in the same rendering instance: on the Adreno 750 the
 in-pass barrier alone does not always show it what that draw wrote.
 
-After the first split, ordinary colour draws can also leave the rendering open
-when their scissors are disjoint from the next split fetch. A 4 × 8 grid
-conservatively tracks their union across intervening split draws; a shared cell
-forces a restart even if the actual pixels do not overlap. No draw, triangle or
-in-pass barrier is removed. Devices with rasterization ordering do not split.
-
 Draws with visibility results are excluded from both splitting and this restart
 workaround. A non-indexed draw whose vertex shader reads draw bases stays whole,
 but it can still restart the render pass after an ordinary draw if it meets the
