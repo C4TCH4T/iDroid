@@ -1,0 +1,126 @@
+# Fork-only Linux build for perf/xiaomi17. The Mac-built guest components are identical
+# to v0.10 (this branch changes only kernel, gpu-host, app and the GPU patch series), so
+# they are taken from the official v0.10 APK instead of waiting for the xcode-27 runner.
+name: APK perf
+
+on:
+  push:
+    branches: [perf/xiaomi17]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RVG_COMMITTED_METALLIBS: 1
+  NDK_VERSION: 29.0.14206865
+  OFFICIAL_APK_URL: https://github.com/tiann/iDroid/releases/download/v0.10/iDroid-v0.10.apk
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Toolchains
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          [ -d "$NDK" ] || yes | "$SDKMANAGER" "ndk;$NDK_VERSION" >/dev/null
+          test -d "$NDK"
+          echo "ANDROID_NDK=$NDK" >> "$GITHUB_ENV"
+          JAR="$ANDROID_HOME/platforms/android-37.0/android.jar"
+          [ -f "$JAR" ] || yes | "$SDKMANAGER" "platforms;android-37.0" >/dev/null
+          test -f "$JAR"
+          command -v ninja >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q ninja-build; }
+          command -v unzip >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q unzip; }
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: tools/fwprep/go.mod
+          cache-dependency-path: tools/fwprep/go.sum
+
+      - name: GPU sources
+        run: |
+          scripts/gpu-sources.sh reims-vgpu metal2vulkan
+          cd work/src/reims-vgpu
+          rustup toolchain install
+          rustup target add aarch64-linux-android
+
+      - name: ikernel
+        run: scripts/build.sh
+
+      - name: Official v0.10 guest parts and driver libs
+        run: |
+          curl -fL -o "$RUNNER_TEMP/official.apk" "$OFFICIAL_APK_URL"
+          rm -rf "$RUNNER_TEMP/official" && mkdir -p "$RUNNER_TEMP/official"
+          unzip -q "$RUNNER_TEMP/official.apk" 'assets/*' 'lib/arm64-v8a/*' -d "$RUNNER_TEMP/official"
+          O="$RUNNER_TEMP/official"
+          mkdir -p build/camera build/guest-audio build/guest-audio-mac build/guest-dns \
+            build/guest-location build/guest-installer build/gpu/bundle build/gpu/bundle-watch \
+            build/gpu/bundle-mac build/gpu/driver
+          cp "$O/assets/camera/ISP.mediacapture" build/camera/
+          cp -a "$O/assets/audio/iDroidAudio.driver" build/guest-audio/
+          cp -a "$O/assets/audio-mac/iDroidAudio.driver" build/guest-audio-mac/
+          cp "$O/assets/daemons/idroid-installd" "$O/assets/daemons/idroid-pkgclient" \
+            "$O/assets/daemons/idroid-map-snapshot.dylib" "$O/assets/daemons/idroid-sensors.dylib" \
+            build/guest-installer/
+          cp "$O/assets/daemons/idroid-dns" build/guest-dns/
+          cp "$O/assets/daemons/idroid-location" build/guest-location/
+          cp "$O/assets/daemons-mac/idroid-dns" build/guest-dns/idroid-dns-mac
+          cp -a "$O/assets/share" build/guest-installer/share
+          cp -a "$O/assets/gpu/reims-graphics.bundle" build/gpu/bundle/
+          cp -a "$O/assets/gpu-watch/reims-graphics.bundle" build/gpu/bundle-watch/
+          cp -a "$O/assets/gpu-mac/reims-graphics.bundle" build/gpu/bundle-mac/
+          cp "$O"/lib/arm64-v8a/libidroid_vulkan.so "$O"/lib/arm64-v8a/libvulkan_freedreno.so \
+            "$O"/lib/arm64-v8a/libhook_impl.so "$O"/lib/arm64-v8a/libmain_hook.so \
+            "$O"/lib/arm64-v8a/libgsl_alloc_hook.so "$O"/lib/arm64-v8a/libfile_redirect_hook.so \
+            build/gpu/driver/
+          : > build/gpu/driver/LICENSES.txt
+          tar -tf "$RUNNER_TEMP/official.apk" >/dev/null
+
+      - name: GPU library
+        run: scripts/build-gpu.sh lib
+
+      - name: GPU host
+        run: scripts/build-gpu.sh host
+
+      - name: Signing key
+        id: key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+        run: |
+          mkdir -p build
+          if [ -n "$KEYSTORE" ]; then
+            echo "$KEYSTORE" | base64 --decode > build/debug.keystore
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::no ANDROID_KEYSTORE secret: signed with a key made for this run"
+          fi
+
+      - name: APK
+        id: apk
+        run: |
+          scripts/build-apk.sh | tee build/apk.log
+          if grep '^build-apk.sh: no' build/apk.log; then exit 1; fi
+          echo "version=$(sed -n 's/^build-apk.sh: version \([^ ]*\) .*/\1/p' build/apk.log)" >> "$GITHUB_OUTPUT"
+          NAME=iDroid-perf-$(git rev-parse --short HEAD)
+          mkdir -p out && cp build/apk/idroid.apk "out/$NAME.apk"
+          (cd out && sha256sum "$NAME.apk" | tee "$NAME.apk.sha256")
+          echo "NAME=$NAME" >> "$GITHUB_ENV"
+
+      - name: GPU driver selection
+        run: |
+          CP="build/apk/classes:$ANDROID_HOME/platforms/android-37.0/android.jar"
+          mkdir -p build/gpu-tests
+          javac --release 8 -Xlint:-options -cp "$CP" -d build/gpu-tests tests/android/GpuDriverTest.java
+          java -cp "build/gpu-tests:$CP" dev.idroid.panel.GpuDriverTest
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.NAME }}
+          path: out/
+          if-no-files-found: error
