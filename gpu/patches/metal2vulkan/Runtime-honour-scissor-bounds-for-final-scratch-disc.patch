@@ -18,10 +18,10 @@ Upstream-Status: Pending
 Signed-off-by: TangYuanqing <22631775+TangYuanqing@users.noreply.github.com>
 ---
  crates/metal2vulkan-runtime/src/pass.rs       |  47 ++++---
- .../metal2vulkan-runtime/src/render_pass.rs   |  40 ++++--
+ .../metal2vulkan-runtime/src/render_pass.rs   |  31 ++++-
  .../metal2vulkan-runtime/src/tests/labels.rs  |   1 +
  .../metal2vulkan-runtime/src/tests/layouts.rs | 124 ++++++++++++++++++
- 4 files changed, 182 insertions(+), 30 deletions(-)
+ 4 files changed, 179 insertions(+), 24 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
 index 05b6ca19a6393272ae0347e175618fd86afcd22b..0382cd7444f90da28286b640b7905e90b11521b6 100644
@@ -103,20 +103,10 @@ index 05b6ca19a6393272ae0347e175618fd86afcd22b..0382cd7444f90da28286b640b7905e90
          }
          pass.positions = crate::positions::check(
 diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
-index e0f5da50583573c7830a1f3ee06b4242a95509b6..c139f1a28106ef79af85b119e9f7c786eb91d37b 100644
+index e0f5da50583573c7830a1f3ee06b4242a95509b6..7b3d46776a8b562c68b6ea79ae16ee6c5f71d36e 100644
 --- a/crates/metal2vulkan-runtime/src/render_pass.rs
 +++ b/crates/metal2vulkan-runtime/src/render_pass.rs
-@@ -799,8 +799,7 @@ pub(crate) struct BegunHeld {
-     shape: Shape,
-     /// The twin that loads every attachment, once the encoder ended the rendering early.
-     resume: OnceLock<Arc<Object>>,
--    /// An uninterrupted pass may omit the final stores of these memoryless attachments.
--    discard: Option<(Arc<Object>, DiscardMask)>,
-+
-     framebuffer: Arc<Framebuffer>,
- }
- 
-@@ -859,7 +858,16 @@ impl Begun {
+@@ -859,7 +859,16 @@ impl Begun {
              false => &held.begin,
          };
          // SAFETY: the caller records inline commands in this rendering.
@@ -134,7 +124,7 @@ index e0f5da50583573c7830a1f3ee06b4242a95509b6..c139f1a28106ef79af85b119e9f7c786
      }
  
      /// Record only the drawing subpass. Its pipeline and framebuffer are compatible with
-@@ -890,7 +898,16 @@ impl Begun {
+@@ -890,7 +899,16 @@ impl Begun {
              None => (&self.held.begin, DiscardMask::EMPTY),
          };
          // SAFETY: the caller records inline commands in this final rendering.
@@ -152,20 +142,7 @@ index e0f5da50583573c7830a1f3ee06b4242a95509b6..c139f1a28106ef79af85b119e9f7c786
          mask
      }
  
-@@ -904,10 +921,8 @@ impl Begun {
-         command: vk::CommandBuffer,
-         pass: &Pass,
-         final_store: bool,
--    ) -> DiscardMask {
--        let (object, mask) = match &self.held.discard {
--            Some((object, mask)) if final_store => (object, *mask),
--            _ => (&self.held.begin, DiscardMask::EMPTY),
-+    /// An uninterrupted pass may omit the final stores of these memoryless attachments.
-+    discard: Option<(Arc<Object>, DiscardMask)>,
-         };
-         // SAFETY: the caller records only the matching secondary in the drawing subpass.
-         unsafe {
-@@ -916,6 +931,7 @@ impl Begun {
+@@ -916,6 +934,7 @@ impl Begun {
                  command,
                  pass,
                  object,
@@ -173,7 +150,7 @@ index e0f5da50583573c7830a1f3ee06b4242a95509b6..c139f1a28106ef79af85b119e9f7c786
                  vk::SubpassContents::SECONDARY_COMMAND_BUFFERS,
              )
          };
-@@ -928,10 +944,11 @@ impl Begun {
+@@ -928,10 +947,11 @@ impl Begun {
          command: vk::CommandBuffer,
          pass: &Pass,
          object: &Object,
@@ -186,7 +163,7 @@ index e0f5da50583573c7830a1f3ee06b4242a95509b6..c139f1a28106ef79af85b119e9f7c786
          let info = vk::RenderPassBeginInfo::default()
              .render_pass(object.pass)
              .framebuffer(held.framebuffer.framebuffer)
-@@ -952,6 +969,11 @@ impl Begun {
+@@ -952,6 +972,11 @@ impl Begun {
      }
  }
  
