@@ -18,10 +18,10 @@ Upstream-Status: Pending
 Signed-off-by: TangYuanqing <22631775+TangYuanqing@users.noreply.github.com>
 ---
  crates/metal2vulkan-runtime/src/pass.rs       |  47 ++++---
- .../metal2vulkan-runtime/src/render_pass.rs   |  31 ++++-
+ .../metal2vulkan-runtime/src/render_pass.rs   |  26 +++-
  .../metal2vulkan-runtime/src/tests/labels.rs  |   1 +
  .../metal2vulkan-runtime/src/tests/layouts.rs | 124 ++++++++++++++++++
- 4 files changed, 179 insertions(+), 24 deletions(-)
+ 4 files changed, 174 insertions(+), 24 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
 index 05b6ca19a6393272ae0347e175618fd86afcd22b..0382cd7444f90da28286b640b7905e90b11521b6 100644
@@ -103,7 +103,7 @@ index 05b6ca19a6393272ae0347e175618fd86afcd22b..0382cd7444f90da28286b640b7905e90
          }
          pass.positions = crate::positions::check(
 diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
-index e0f5da50583573c7830a1f3ee06b4242a95509b6..7b3d46776a8b562c68b6ea79ae16ee6c5f71d36e 100644
+index e0f5da50583573c7830a1f3ee06b4242a95509b6..936ee2e8c504ac28c241aad4c20f343933d47375 100644
 --- a/crates/metal2vulkan-runtime/src/render_pass.rs
 +++ b/crates/metal2vulkan-runtime/src/render_pass.rs
 @@ -859,7 +859,16 @@ impl Begun {
@@ -163,18 +163,6 @@ index e0f5da50583573c7830a1f3ee06b4242a95509b6..7b3d46776a8b562c68b6ea79ae16ee6c
          let info = vk::RenderPassBeginInfo::default()
              .render_pass(object.pass)
              .framebuffer(held.framebuffer.framebuffer)
-@@ -952,6 +972,11 @@ impl Begun {
-     }
- }
- 
-+    ) -> DiscardMask {
-+        let (object, mask) = match &self.held.discard {
-+            Some((object, mask)) if final_store => (object, *mask),
-+            _ => (&self.held.begin, DiscardMask::EMPTY),
-+        };
- /// The depth a depth target clears to.
- fn depth_clear(t: &Target) -> f32 {
-     // SAFETY: a depth target's clear value is a depth and stencil one (`Pass::check`).
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
 index dc052cc68358540229433b16a96ed71199b65e18..697c6a29c3ed6dd55b172f67d9f92a65e3d967da 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
