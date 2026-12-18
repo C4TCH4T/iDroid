@@ -17,21 +17,22 @@ interrupted draws.
 Upstream-Status: Pending
 Signed-off-by: TangYuanqing <22631775+TangYuanqing@users.noreply.github.com>
 ---
- crates/metal2vulkan-runtime/src/pass.rs       |  46 ++++---
- .../metal2vulkan-runtime/src/render_pass.rs   |  59 +++++++--
+ crates/metal2vulkan-runtime/src/pass.rs       |  47 ++++---
+ .../metal2vulkan-runtime/src/render_pass.rs   |  40 ++++--
  .../metal2vulkan-runtime/src/tests/labels.rs  |   1 +
  .../metal2vulkan-runtime/src/tests/layouts.rs | 124 ++++++++++++++++++
- 4 files changed, 196 insertions(+), 34 deletions(-)
+ 4 files changed, 182 insertions(+), 30 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index fa3e2437f468cb9686892660999558b603c6d713..2728fb7e82218e888e8e0ab8763ac83fdf754dbc 100644
+index 05b6ca19a6393272ae0347e175618fd86afcd22b..0382cd7444f90da28286b640b7905e90b11521b6 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -485,9 +485,10 @@ pub struct RenderPassDescriptor {
+@@ -487,10 +487,10 @@ pub struct RenderPassDescriptor {
      pub sample_positions: Vec<crate::SamplePosition>,
      /// No Metal counterpart: optional Vulkan `renderArea` hint (`[x, y, width, height]`) when the
      /// caller knows every draw in the pass is clipped within this rectangle. Applied only when
--    /// load/store semantics preserve pixels outside the rectangle (every color attachment loads,
+-    /// load/store semantics preserve pixels outside the rectangle (every color loads or is
+-    /// memoryless scratch discarded at the end of single-sample dynamic rendering,
 -    /// any depth/stencil attachment loads or has `StoreAction::DontCare`, no resolves, no YCbCr or
 -    /// stand-in copies). `None` renders the full pass reach.
 +    /// load/store semantics preserve pixels outside the rectangle (every colour attachment loads
@@ -41,7 +42,7 @@ index fa3e2437f468cb9686892660999558b603c6d713..2728fb7e82218e888e8e0ab8763ac83f
      pub render_area_hint: Option<[u32; 4]>,
      /// No Metal counterpart: optional Vulkan hint that at least one draw in this pass reads a
      /// colour attachment in place (`[[color(n)]]`). On `adreno_two_subpasses`, lets an inline pass
-@@ -1075,6 +1076,26 @@ thread_local! {
+@@ -1210,6 +1210,26 @@ thread_local! {
  }
  
  impl Pass {
@@ -68,16 +69,16 @@ index fa3e2437f468cb9686892660999558b603c6d713..2728fb7e82218e888e8e0ab8763ac83f
      /// Every attachment's image once, colors first: the stencil attachment's only where there is
      /// no depth attachment, whose image it otherwise is.
      pub(crate) fn targets(&self) -> impl Iterator<Item = &Target> {
-@@ -1704,7 +1725,7 @@ impl Pass {
-                 height: pass.reach[1],
+@@ -1983,7 +2003,7 @@ impl Pass {
              },
          };
+         pass.discard = discardable(&pass, d);
 -        if let Some([hx, hy, hw, hh]) = d.render_area_hint {
 +        if let Some(hint) = d.render_area_hint {
              let mut has_target = false;
              let mut safe = !pass.resolving;
              if safe {
-@@ -1744,22 +1765,7 @@ impl Pass {
+@@ -2038,22 +2058,7 @@ impl Pass {
                  }
              }
              if safe && has_target {
@@ -102,19 +103,20 @@ index fa3e2437f468cb9686892660999558b603c6d713..2728fb7e82218e888e8e0ab8763ac83f
          }
          pass.positions = crate::positions::check(
 diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
-index 2755925c3eae6b0fc2b8e9c0d1ad70c2bff70aeb..8c9e81b67f14f399d9c95311c4ce94e20c4277f4 100644
+index e0f5da50583573c7830a1f3ee06b4242a95509b6..c139f1a28106ef79af85b119e9f7c786eb91d37b 100644
 --- a/crates/metal2vulkan-runtime/src/render_pass.rs
 +++ b/crates/metal2vulkan-runtime/src/render_pass.rs
-@@ -761,7 +761,7 @@ pub(crate) struct BegunHeld {
+@@ -799,8 +799,7 @@ pub(crate) struct BegunHeld {
+     shape: Shape,
      /// The twin that loads every attachment, once the encoder ended the rendering early.
      resume: OnceLock<Arc<Object>>,
-     /// An uninterrupted pass may omit the final stores of these memoryless colours.
--    discard: Option<(Arc<Object>, u32)>,
-+    discard: Option<(Arc<Object>, u32, vk::Rect2D)>,
+-    /// An uninterrupted pass may omit the final stores of these memoryless attachments.
+-    discard: Option<(Arc<Object>, DiscardMask)>,
++
      framebuffer: Arc<Framebuffer>,
  }
  
-@@ -820,7 +820,16 @@ impl Begun {
+@@ -859,7 +858,16 @@ impl Begun {
              false => &held.begin,
          };
          // SAFETY: the caller records inline commands in this rendering.
@@ -125,35 +127,53 @@ index 2755925c3eae6b0fc2b8e9c0d1ad70c2bff70aeb..8c9e81b67f14f399d9c95311c4ce94e2
 +                command,
 +                pass,
 +                object,
-+                pass.render_area,
++                pass.dynamic_area(DiscardMask::EMPTY),
 +                vk::SubpassContents::INLINE,
 +            )
 +        }
      }
  
      /// Record only the drawing subpass. Its pipeline and framebuffer are compatible with
-@@ -846,9 +855,9 @@ impl Begun {
+@@ -890,7 +898,16 @@ impl Begun {
+             None => (&self.held.begin, DiscardMask::EMPTY),
+         };
+         // SAFETY: the caller records inline commands in this final rendering.
+-        unsafe { self.begin_with(device, command, pass, object, vk::SubpassContents::INLINE) };
++        unsafe {
++            self.begin_with(
++                device,
++                command,
++                pass,
++                object,
++                pass.dynamic_area(mask),
++                vk::SubpassContents::INLINE,
++            )
++        };
+         mask
+     }
+ 
+@@ -904,10 +921,8 @@ impl Begun {
+         command: vk::CommandBuffer,
          pass: &Pass,
          final_store: bool,
-     ) -> u32 {
+-    ) -> DiscardMask {
 -        let (object, mask) = match &self.held.discard {
 -            Some((object, mask)) if final_store => (object, *mask),
--            _ => (&self.held.begin, 0),
-+        let (object, mask, area) = match &self.held.discard {
-+            Some((object, mask, area)) if final_store => (object, *mask, *area),
-+            _ => (&self.held.begin, 0, pass.render_area),
+-            _ => (&self.held.begin, DiscardMask::EMPTY),
++    /// An uninterrupted pass may omit the final stores of these memoryless attachments.
++    discard: Option<(Arc<Object>, DiscardMask)>,
          };
          // SAFETY: the caller records only the matching secondary in the drawing subpass.
          unsafe {
-@@ -857,6 +866,7 @@ impl Begun {
+@@ -916,6 +931,7 @@ impl Begun {
                  command,
                  pass,
                  object,
-+                area,
++                pass.dynamic_area(mask),
                  vk::SubpassContents::SECONDARY_COMMAND_BUFFERS,
              )
          };
-@@ -869,10 +879,11 @@ impl Begun {
+@@ -928,10 +944,11 @@ impl Begun {
          command: vk::CommandBuffer,
          pass: &Pass,
          object: &Object,
@@ -166,62 +186,23 @@ index 2755925c3eae6b0fc2b8e9c0d1ad70c2bff70aeb..8c9e81b67f14f399d9c95311c4ce94e2
          let info = vk::RenderPassBeginInfo::default()
              .render_pass(object.pass)
              .framebuffer(held.framebuffer.framebuffer)
-@@ -957,6 +968,26 @@ fn discardable(pass: &Pass, desc: &RenderPassDescriptor) -> u32 {
+@@ -952,6 +969,11 @@ impl Begun {
      }
  }
  
-+/// Only the final, uninterrupted discard variant may ignore a scratch clear outside
-+/// the scissors. The mask from `discardable` excludes copies, extra planes, depth/stencil
-+/// and layered passes. Every surviving colour must load: never clip a visible clear.
-+fn discard_area(pass: &Pass, desc: &RenderPassDescriptor, mask: u32) -> vk::Rect2D {
-+    let Some(hint) = desc.render_area_hint else {
-+        return pass.render_area;
-+    };
-+    if !pass.resolving
-+        && pass.samples == vk::SampleCountFlags::TYPE_1
-+        && pass.colors.iter().enumerate().all(|(i, t)| {
-+            mask & (1 << i) != 0
-+                || t.as_ref()
-+                    .is_none_or(|t| t.load == vk::AttachmentLoadOp::LOAD)
-+        })
-+    {
-+        return pass.clip_hint(hint);
-+    }
-+    pass.render_area
-+}
-+
++    ) -> DiscardMask {
++        let (object, mask) = match &self.held.discard {
++            Some((object, mask)) if final_store => (object, *mask),
++            _ => (&self.held.begin, DiscardMask::EMPTY),
++        };
  /// The depth a depth target clears to.
  fn depth_clear(t: &Target) -> f32 {
      // SAFETY: a depth target's clear value is a depth and stencil one (`Pass::check`).
-@@ -1158,15 +1189,15 @@ fn begun_form(
-     };
-     let begin = kept.pass(core, &shape)?;
-     let framebuffer = kept.framebuffer(core, &begin, pass, &laid)?;
--    let mask = desc.map_or(0, |d| discardable(pass, d));
--    let discard = if mask != 0 {
-+    let discard = desc.and_then(|d| {
-+        let mask = discardable(pass, d);
-+        if mask == 0 {
-+            return None;
-+        }
-         // This variant is optional. The regular pass is still valid if it cannot be made.
--        kept.pass(core, &shape.discarding(mask))
--            .ok()
--            .map(|object| (object, mask))
--    } else {
--        None
--    };
-+        let object = kept.pass(core, &shape.discarding(mask)).ok()?;
-+        Some((object, mask, discard_area(pass, d, mask)))
-+    });
-     drop(kept);
-     Ok(Begun {
-         held: Arc::new(BegunHeld {
 diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index b07cc65aaac39eae2a6340705e74c2920ed04ba6..0d408970eaba54c8922ce518d197e9b35b805741 100644
+index dc052cc68358540229433b16a96ed71199b65e18..697c6a29c3ed6dd55b172f67d9f92a65e3d967da 100644
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -653,6 +653,7 @@ labels! {
+@@ -657,6 +657,7 @@ labels! {
      LaterCellsLines = "later_cells_lines",
      LaterCellsPoints = "later_cells_points",
      Layered = "layered",
@@ -230,7 +211,7 @@ index b07cc65aaac39eae2a6340705e74c2920ed04ba6..0d408970eaba54c8922ce518d197e9b3
      RenderAreaHintAndClearUndefined = "render_area_hint_and_clear_undefined",
      Layouts = "layouts",
 diff --git a/crates/metal2vulkan-runtime/src/tests/layouts.rs b/crates/metal2vulkan-runtime/src/tests/layouts.rs
-index a879a651a81a78dfdce2d226d57de3cc186a911d..d42e86604dad2e27e9e0c87644eac662b0f067f7 100644
+index 24c6b84159f26300591a9dec95cc453ea5ff2990..3644c7c874c58db2e43d81a35e722853f5cad99a 100644
 --- a/crates/metal2vulkan-runtime/src/tests/layouts.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/layouts.rs
 @@ -265,6 +265,8 @@ struct Record {
@@ -254,7 +235,7 @@ index a879a651a81a78dfdce2d226d57de3cc186a911d..d42e86604dad2e27e9e0c87644eac662
      let (laid, views) = {
          let record = record();
          (
-@@ -2587,6 +2594,123 @@ mod on_device {
+@@ -2582,6 +2589,123 @@ mod on_device {
          });
      }
  

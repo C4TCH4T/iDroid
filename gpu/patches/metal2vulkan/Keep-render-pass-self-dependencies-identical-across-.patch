@@ -39,10 +39,10 @@ Signed-off-by: Misaka-Zhao <129380099+Misaka-Zhao@users.noreply.github.com>
  5 files changed, 230 insertions(+), 50 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 608311c4e9a7ab27a06d6d43e155717b67145efd..45a519edb17c09a1420c1e833c0f60e285629af3 100644
+index 89e7c4ee9923e6865c1c115167f635336a187b05..e614f1f0f307094304c70b2e219ba2e98ffc6ee0 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -3500,7 +3500,6 @@ impl RenderCommandEncoder {
+@@ -3494,7 +3494,6 @@ impl RenderCommandEncoder {
                      &self.pass,
                      own,
                      self.discard_allowed,
@@ -50,7 +50,7 @@ index 608311c4e9a7ab27a06d6d43e155717b67145efd..45a519edb17c09a1420c1e833c0f60e2
                  )?
              };
              let building = (self.building.as_mut())
-@@ -6449,7 +6448,6 @@ impl RenderCommandEncoder {
+@@ -6413,7 +6412,6 @@ impl RenderCommandEncoder {
                  &self.pass,
                  false,
                  self.discard_allowed,
@@ -58,7 +58,7 @@ index 608311c4e9a7ab27a06d6d43e155717b67145efd..45a519edb17c09a1420c1e833c0f60e2
              )?;
              building.keep_render_pass(objects.held());
              self.pass.objects = Some(objects);
-@@ -6635,7 +6633,6 @@ impl RenderCommandEncoder {
+@@ -6599,7 +6597,6 @@ impl RenderCommandEncoder {
                  &self.pass,
                  true,
                  allow_discard,

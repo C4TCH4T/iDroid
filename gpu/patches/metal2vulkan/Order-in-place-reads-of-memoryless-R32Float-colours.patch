@@ -23,7 +23,7 @@ Signed-off-by: crazyblog <11154881+crazyblog@users.noreply.github.com>
  1 file changed, 17 insertions(+), 4 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 5f461b82471132591afe6134cf918022f9b34376..5db72733380243df4851570f5cb03ce4c3ff5263 100644
+index 241b8a261ed285ee1b13bdc6cb3c2a3fc5d51ae2..6df0043bb435754ef98bc5ef9255c6cb48553d53 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
 @@ -3237,13 +3237,14 @@ impl RenderCommandEncoder {
@@ -44,7 +44,7 @@ index 5f461b82471132591afe6134cf918022f9b34376..5db72733380243df4851570f5cb03ce4
              || (self.in_place_unflagged && self.core.raster_order);
          self.pixel_ordered(vk::AccessFlags2::INPUT_ATTACHMENT_READ)?;
          self.in_place_first_pending = false;
-@@ -4885,6 +4886,18 @@ impl RenderCommandEncoder {
+@@ -4849,6 +4850,18 @@ impl RenderCommandEncoder {
          let planes = draws.planes;
          let inputs = draws.inputs && own_inputs;
          let in_place_colors = !draws.in_place_colors.is_empty();
@@ -63,7 +63,7 @@ index 5f461b82471132591afe6134cf918022f9b34376..5db72733380243df4851570f5cb03ce4
          let building = (self.building.as_deref())
              .expect("an encoder holds its command buffer's recording until it ends");
          // An execution's shape and its preprocess region, before anything is recorded.
-@@ -4961,7 +4974,7 @@ impl RenderCommandEncoder {
+@@ -4925,7 +4938,7 @@ impl RenderCommandEncoder {
                  // A coherent tile-image read is already ordered after earlier colour writes.
                  self.building().count(Metric::AttachmentInPlaceReads);
              } else {

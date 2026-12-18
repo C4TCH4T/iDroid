@@ -312,7 +312,7 @@ index 3545a110f7c7cb40dc5baef8dd350598597c4ea4..05d1a0b1ca9d1b29dc713fcfa84f0f4d
              }
              let passes = &core.render_passes;
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 78d5ce745701b57734558ba5bcdb87bae0c93ad3..608311c4e9a7ab27a06d6d43e155717b67145efd 100644
+index 344bbbe40fee14fce8bc74a74cfe877f10ad5a6f..89e7c4ee9923e6865c1c115167f635336a187b05 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
 @@ -1339,12 +1339,13 @@ fn begin(
@@ -355,7 +355,7 @@ index 78d5ce745701b57734558ba5bcdb87bae0c93ad3..608311c4e9a7ab27a06d6d43e155717b
                  });
              with_input_writes(set, views, |writes| {
                  // SAFETY: the set is the command buffer's, which no pending work names; each view
-@@ -3469,7 +3470,7 @@ impl RenderCommandEncoder {
+@@ -3463,7 +3464,7 @@ impl RenderCommandEncoder {
              self.rendering()?;
          }
          // Flush any deferred secondary with conservative stores and the pre-move layouts
@@ -364,7 +364,7 @@ index 78d5ce745701b57734558ba5bcdb87bae0c93ad3..608311c4e9a7ab27a06d6d43e155717b
          self.execute_deferred(false);
          if self.begun {
              self.discard_allowed = false;
-@@ -3489,6 +3490,26 @@ impl RenderCommandEncoder {
+@@ -3483,6 +3484,26 @@ impl RenderCommandEncoder {
                  t.layout = looped;
              }
          }
@@ -391,7 +391,7 @@ index 78d5ce745701b57734558ba5bcdb87bae0c93ad3..608311c4e9a7ab27a06d6d43e155717b
          // A read declaration that covers an attachment now held out of its home layout.
          let held = (self.pass.held()).any(|attachment| self.declared.reads(attachment));
          self.declared.held |= held;
-@@ -6420,7 +6441,7 @@ impl RenderCommandEncoder {
+@@ -6384,7 +6405,7 @@ impl RenderCommandEncoder {
  
      /// Make a deferred pass before its begin or the first interruption needs its twin.
      fn ensure_pass_objects(&mut self) -> Result<(), Error> {
@@ -400,7 +400,7 @@ index 78d5ce745701b57734558ba5bcdb87bae0c93ad3..608311c4e9a7ab27a06d6d43e155717b
              let building = (self.building.as_mut())
                  .expect("an encoder holds its command buffer's recording until it ends");
              let objects = crate::render_pass::begun_for(
-@@ -6428,6 +6449,7 @@ impl RenderCommandEncoder {
+@@ -6392,6 +6413,7 @@ impl RenderCommandEncoder {
                  &self.pass,
                  false,
                  self.discard_allowed,
@@ -408,7 +408,7 @@ index 78d5ce745701b57734558ba5bcdb87bae0c93ad3..608311c4e9a7ab27a06d6d43e155717b
              )?;
              building.keep_render_pass(objects.held());
              self.pass.objects = Some(objects);
-@@ -6457,7 +6479,7 @@ impl RenderCommandEncoder {
+@@ -6421,7 +6443,7 @@ impl RenderCommandEncoder {
                  objects
                      .inheritance()
                      .and_then(|inheritance| building.secondary(&inheritance))
@@ -417,7 +417,7 @@ index 78d5ce745701b57734558ba5bcdb87bae0c93ad3..608311c4e9a7ab27a06d6d43e155717b
                  let mut rendering = self.pass.inheritance_rendering();
                  let inheritance =
                      vk::CommandBufferInheritanceInfo::default().push_next(&mut rendering);
-@@ -6608,7 +6630,13 @@ impl RenderCommandEncoder {
+@@ -6572,7 +6594,13 @@ impl RenderCommandEncoder {
          let own = {
              let building = (self.building.as_ref())
                  .expect("an encoder holds its command buffer's recording until it ends");
@@ -432,7 +432,7 @@ index 78d5ce745701b57734558ba5bcdb87bae0c93ad3..608311c4e9a7ab27a06d6d43e155717b
          };
          if !self.begun {
              let building = (self.building.as_mut())
-@@ -7167,7 +7195,7 @@ mod input_write_tests;
+@@ -7131,7 +7159,7 @@ mod input_write_tests;
  /// unwritten. Both descriptor arrays live through `write`, without temporary heap storage.
  fn with_input_writes(
      set: vk::DescriptorSet,
@@ -441,7 +441,7 @@ index 78d5ce745701b57734558ba5bcdb87bae0c93ad3..608311c4e9a7ab27a06d6d43e155717b
      write: impl FnOnce(&[vk::WriteDescriptorSet<'_>]),
  ) {
      let Some(first) = views.next() else {
-@@ -7176,12 +7204,12 @@ fn with_input_writes(
+@@ -7140,12 +7168,12 @@ fn with_input_writes(
      };
      let mut infos = [(0, [vk::DescriptorImageInfo::default()]); IN_PLACE_COLORS as usize];
      let mut count = 0;
@@ -641,7 +641,7 @@ index cce20e8049a9182f783ce430f666bc28b33f57ae..da48a24963955ba3db1d2d9b67311b27
              let memory = unsafe {
                  core.instance
 diff --git a/crates/metal2vulkan-runtime/src/tests/fetch.rs b/crates/metal2vulkan-runtime/src/tests/fetch.rs
-index 39d582a3a7b6a995c2746231c8179f8b084bb502..0449b19cf6779daeb7c8d2120811d432efb41bc1 100644
+index f0e7649ec69619dc6d0298732f05017e618cddbc..edab6a69543aea2e1c2c3723c221579ddff5a6d5 100644
 --- a/crates/metal2vulkan-runtime/src/tests/fetch.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/fetch.rs
 @@ -101,21 +101,30 @@ pub(crate) mod on_device {
